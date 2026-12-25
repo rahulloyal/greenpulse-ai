@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireDashboardSession } from "@/lib/auth-guard";
-import { verifyGithubToken } from "@/lib/github-engine";
+import { syncAllGithubReposToState, verifyGithubToken } from "@/lib/github-engine";
 import { encryptSecret, maskSecret } from "@/lib/security";
 import { appendActivity, updateState } from "@/lib/store";
 
@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 const settingsSchema = z.object({
   automationEnabled: z.boolean().optional(),
   rotationStrategy: z.enum(["round-robin-least-recent", "priority-first"]).optional(),
-  maxCommitsPerDay: z.number().int().min(1).max(20).optional(),
+  minCommitsPerDay: z.number().int().min(1).max(10).optional(),
+  maxCommitsPerDay: z.number().int().min(1).max(10).optional(),
   skipCi: z.boolean().optional(),
   authorName: z.string().max(120).optional(),
   authorEmail: z.string().max(200).optional(),
@@ -52,7 +53,17 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
   const publicSettings = await updateState((state) => {
     if (d.automationEnabled !== undefined) state.settings.automationEnabled = d.automationEnabled;
     if (d.rotationStrategy !== undefined) state.settings.rotationStrategy = d.rotationStrategy;
-    if (d.maxCommitsPerDay !== undefined) state.settings.maxCommitsPerDay = d.maxCommitsPerDay;
+    if (d.minCommitsPerDay !== undefined) {
+      state.settings.minCommitsPerDay = d.minCommitsPerDay;
+      state.settings.dailyPlan = null; // regenerate natural daily plan
+    }
+    if (d.maxCommitsPerDay !== undefined) {
+      state.settings.maxCommitsPerDay = Math.max(
+        state.settings.minCommitsPerDay,
+        d.maxCommitsPerDay,
+      );
+      state.settings.dailyPlan = null;
+    }
     if (d.skipCi !== undefined) state.settings.skipCi = d.skipCi;
     if (d.authorName !== undefined) state.settings.authorName = d.authorName.trim();
     if (d.authorEmail !== undefined) state.settings.authorEmail = d.authorEmail.trim();
@@ -107,9 +118,16 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     return rest;
   });
 
+  // Automatically import ALL standalone GitHub repos right after connecting a token!
+  let syncedRepos = null;
+  if (d.githubToken && verifiedGithub?.ok) {
+    syncedRepos = await syncAllGithubReposToState(d.githubToken);
+  }
+
   return NextResponse.json({
     ok: true,
     settings: publicSettings,
     github: verifiedGithub,
+    syncedRepos,
   });
 }

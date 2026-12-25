@@ -146,7 +146,8 @@ export function SettingsView({
   const [githubToken, setGithubToken] = useState("");
   const [authorName, setAuthorName] = useState(s.authorName);
   const [authorEmail, setAuthorEmail] = useState(s.authorEmail);
-  const [maxCommitsPerDay, setMaxCommitsPerDay] = useState(s.maxCommitsPerDay);
+  const [minCommitsPerDay, setMinCommitsPerDay] = useState(s.minCommitsPerDay ?? 1);
+  const [maxCommitsPerDay, setMaxCommitsPerDay] = useState(s.maxCommitsPerDay ?? 3);
   const [maxRouterAttempts, setMaxRouterAttempts] = useState(s.maxRouterAttempts);
   const [skipCi, setSkipCi] = useState(s.skipCi);
   const [enableTemplateFallback, setEnableTemplateFallback] = useState(s.enableTemplateFallback);
@@ -169,13 +170,18 @@ export function SettingsView({
         ok: boolean;
         error?: string;
         github?: { login?: string };
+        syncedRepos?: { total?: number; added?: number };
       };
       if (!json.ok) {
         notify(json.error ?? "Token verification failed", "red");
         return;
       }
       setGithubToken("");
-      notify(`Connected GitHub @${json.github?.login ?? "account"}.`, "green");
+      const count = json.syncedRepos?.total ?? 0;
+      notify(
+        `Connected @${json.github?.login ?? "account"} & auto-imported ${count} standalone repo(s)!`,
+        "green",
+      );
       await onRefresh();
     } finally {
       setBusy(null);
@@ -298,6 +304,7 @@ export function SettingsView({
         body: JSON.stringify({
           authorName,
           authorEmail,
+          minCommitsPerDay: Number(minCommitsPerDay),
           maxCommitsPerDay: Number(maxCommitsPerDay),
           maxRouterAttempts: Number(maxRouterAttempts),
           skipCi,
@@ -507,15 +514,26 @@ export function SettingsView({
             )}
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-zinc-400">Max Commits Per Day</span>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={maxCommitsPerDay}
-              onChange={(e) => setMaxCommitsPerDay(Number(e.target.value))}
-              className="h-9 w-full rounded-lg border border-white/10 bg-[#0a0a0c] px-3 font-mono text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-            />
+            <span className="text-zinc-400">Random Daily Commits (Min – Max)</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={minCommitsPerDay}
+                onChange={(e) => setMinCommitsPerDay(Number(e.target.value))}
+                className="h-9 w-full rounded-lg border border-white/10 bg-[#0a0a0c] px-3 font-mono text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+              <span className="text-zinc-500">to</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={maxCommitsPerDay}
+                onChange={(e) => setMaxCommitsPerDay(Number(e.target.value))}
+                className="h-9 w-full rounded-lg border border-white/10 bg-[#0a0a0c] px-3 font-mono text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
           </label>
           <label className="space-y-1 text-xs">
             <span className="text-zinc-400">Max Failover Attempts Per Run</span>

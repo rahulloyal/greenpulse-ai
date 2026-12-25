@@ -330,6 +330,78 @@ function buildAiPrompts(
   return { systemPrompt, userPrompt, fallbackText: fallbackLines.join("\n") };
 }
 
+export async function syncAllGithubReposToState(tokenOverride?: string): Promise<{
+  ok: boolean;
+  added: number;
+  total: number;
+  repos: ManagedRepo[];
+  error?: string;
+}> {
+  const current = await loadState();
+  const token = tokenOverride?.trim() || resolveGithubToken(current);
+  if (!token) {
+    return {
+      ok: false,
+      added: 0,
+      total: current.repos.length,
+      repos: current.repos,
+      error: "Connect a GitHub token first.",
+    };
+  }
+  const list = await listUserGithubRepos(token);
+  if (!list.ok) {
+    return {
+      ok: false,
+      added: 0,
+      total: current.repos.length,
+      repos: current.repos,
+      error: list.error,
+    };
+  }
+
+  return await updateState((state) => {
+    let added = 0;
+    for (const r of list.repos) {
+      if (r.isFork) continue; // forks never count on contribution graph
+      const existing = state.repos.find((m) => m.fullName.toLowerCase() === r.fullName.toLowerCase());
+      if (existing) {
+        existing.defaultBranch = r.defaultBranch;
+        existing.isPrivate = r.isPrivate;
+        if (!existing.description && r.description) existing.description = r.description;
+        if ((!existing.language || existing.language === "General") && r.language) {
+          existing.language = r.language;
+        }
+        if (!existing.demoUrl && r.homepage) existing.demoUrl = r.homepage;
+        continue;
+      }
+      state.repos.push({
+        id: `${r.owner.toLowerCase()}_${r.repo.toLowerCase()}`,
+        owner: r.owner,
+        repo: r.repo,
+        fullName: r.fullName,
+        defaultBranch: r.defaultBranch,
+        readmePath: "README.md",
+        mode: r.repo.toLowerCase() === r.owner.toLowerCase() ? "profile-sync" : "health-digest",
+        enabled: true,
+        isPrivate: r.isPrivate,
+        isFork: false,
+        demoUrl: r.homepage ?? "",
+        customFocus: "",
+        description: r.description ?? "",
+        language: r.language ?? "General",
+        lastUpdatedAt: null,
+        lastCommitSha: null,
+        lastCommitUrl: null,
+        lastDemoStatus: null,
+        lastDemoLatencyMs: null,
+        totalCommits: 0,
+      });
+      added += 1;
+    }
+    return { ok: true, added, total: state.repos.length, repos: state.repos };
+  });
+}
+
 export async function runRepoUpdate(
   repoId: string,
   options: {
@@ -337,13 +409,72 @@ export async function runRepoUpdate(
     triggerSource: "manual" | "cron";
     customNote?: string;
     preferredModelId?: string;
+    repoSnapshot?: Partial<ManagedRepo>;
   },
 ): Promise<CommitRunResult> {
   const state = await loadState();
-  const repo = state.repos.find((r) => r.id === repoId);
-  if (!repo) {
-    throw new Error("Repository not found.");
+  let repo =
+    state.repos.find((r) => r.id === repoId) ??
+    state.repos.find(
+      (r) =>
+        options.repoSnapshot?.fullName &&
+        r.fullName.toLowerCase() === options.repoSnapshot.fullName.toLowerCase(),
+    );
+
+  // Resilient serverless lookup: adopt non-secret repo descriptor when Lambda memory is cold
+  if (!repo && options.repoSnapshot?.owner && options.repoSnapshot?.repo) {
+    const snap = options.repoSnapshot;
+    const adopted: ManagedRepo = {
+      id: repoId,
+      owner: snap.owner!,
+      repo: snap.repo!,
+      fullName: snap.fullName || `${snap.owner}/${snap.repo}`,
+      defaultBranch: snap.defaultBranch || "main",
+      readmePath: snap.readmePath || "README.md",
+      mode: snap.mode || "health-digest",
+      enabled: snap.enabled ?? true,
+      isPrivate: snap.isPrivate ?? false,
+      isFork: snap.isFork ?? false,
+      demoUrl: snap.demoUrl || "",
+      customFocus: snap.customFocus || "",
+      description: snap.description || "",
+      language: snap.language || "General",
+      lastUpdatedAt: null,
+      lastCommitSha: null,
+      lastCommitUrl: null,
+      lastDemoStatus: null,
+      lastDemoLatencyMs: null,
+      totalCommits: 0,
+    };
+    repo = await updateState((s) => {
+      const existing = s.repos.find((r) => r.fullName.toLowerCase() === adopted.fullName.toLowerCase());
+      if (existing) return existing;
+      s.repos.push(adopted);
+      return adopted;
+    });
   }
+
+  // Last-resort lookup via GitHub API if repoId looks like owner/repo or owner_repo
+  if (!repo) {
+    const tokenForLookup = resolveGithubToken(state);
+    if (tokenForLookup) {
+      const synced = await syncAllGithubReposToState(tokenForLookup);
+      repo = synced.repos.find(
+        (r) =>
+          r.id === repoId ||
+          r.fullName.toLowerCase() === repoId.toLowerCase() ||
+          `${r.owner}_${r.repo}`.toLowerCase() === repoId.toLowerCase(),
+      );
+    }
+  }
+
+  if (!repo) {
+    throw new Error(
+      "Repository not found on this server instance. Click 'Sync All Repos' in Repos or connect Upstash Redis for permanent cloud state.",
+    );
+  }
+
+  const resolvedRepoId = repo.id;
 
   const token = resolveGithubToken(state);
   const dateLabel = new Date().toLocaleDateString("en-US", {
@@ -472,7 +603,7 @@ export async function runRepoUpdate(
 
   if (options.dryRun) {
     await updateState((s) => {
-      const target = s.repos.find((r) => r.id === repoId);
+      const target = s.repos.find((r) => r.id === resolvedRepoId);
       if (target && demoCheck) {
         target.lastDemoStatus = demoCheck.status;
         target.lastDemoLatencyMs = demoCheck.latencyMs;
@@ -635,7 +766,7 @@ export async function runRepoUpdate(
 
   await updateState((s) => {
     const nowIso = new Date().toISOString();
-    const target = s.repos.find((r) => r.id === repoId);
+    const target = s.repos.find((r) => r.id === resolvedRepoId);
     if (target) {
       target.lastUpdatedAt = nowIso;
       target.lastCommitSha = commitSha;

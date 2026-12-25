@@ -4,18 +4,20 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Cpu,
+  ExternalLink,
   FolderGit2,
   GitCommitHorizontal,
   LayoutDashboard,
   Lock,
-  SquareTerminal,
   Pause,
   Play,
   RefreshCw,
   Settings,
+  Shuffle,
+  SquareTerminal,
   Zap,
 } from "lucide-react";
-import type { PublicDashboardSnapshot } from "@/lib/types";
+import type { CommitRunResult, PublicDashboardSnapshot } from "@/lib/types";
 import { ActivityChart, ContributionHeatmap } from "./heatmap-and-charts";
 import { formatRelativeTime, MetricCard, Panel, StatusBadge } from "./ui-primitives";
 import { RouterView } from "./router-view";
@@ -23,14 +25,14 @@ import { ReposView } from "./repos-view";
 import { ActivityView, SettingsView } from "./activity-and-settings";
 import { ChatView } from "./chat-view";
 
-type TabId = "overview" | "chat" | "repos" | "router" | "activity" | "settings";
+type TabId = "overview" | "chat" | "repos" | "activity" | "settings" | "router";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: "overview", label: "Overview", icon: <LayoutDashboard className="h-4 w-4 stroke-[1.5]" /> },
-  { id: "chat", label: "Command Chat", icon: <SquareTerminal className="h-4 w-4 stroke-[1.5]" /> },
-  { id: "repos", label: "Repositories", icon: <FolderGit2 className="h-4 w-4 stroke-[1.5]" /> },
+  { id: "chat", label: "AI Chat", icon: <SquareTerminal className="h-4 w-4 stroke-[1.5]" /> },
+  { id: "repos", label: "Repos", icon: <FolderGit2 className="h-4 w-4 stroke-[1.5]" /> },
+  { id: "activity", label: "Activity", icon: <Activity className="h-4 w-4 stroke-[1.5]" /> },
   { id: "router", label: "AI Router", icon: <Cpu className="h-4 w-4 stroke-[1.5]" /> },
-  { id: "activity", label: "Activity Log", icon: <Activity className="h-4 w-4 stroke-[1.5]" /> },
   { id: "settings", label: "Settings", icon: <Settings className="h-4 w-4 stroke-[1.5]" /> },
 ];
 
@@ -57,13 +59,13 @@ export function DashboardClient() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [password, setPassword] = useState("");
   const [toast, setToast] = useState<{ msg: string; tone: "green" | "red" | "blue" } | null>(null);
-  const [toggling, setToggling] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const notify = useCallback((msg: string, tone: "green" | "red" | "blue" = "green") => {
     setToast({ msg, tone });
     setTimeout(() => {
       setToast((prev) => (prev?.msg === msg ? null : prev));
-    }, 4500);
+    }, 5000);
   }, []);
 
   const loadSnapshot = useCallback(async () => {
@@ -106,7 +108,7 @@ export function DashboardClient() {
 
   async function toggleAutomation() {
     if (!snapshot) return;
-    setToggling(true);
+    setBusyAction("toggle");
     try {
       const next = !snapshot.settings.automationEnabled;
       await fetch("/api/settings", {
@@ -117,7 +119,32 @@ export function DashboardClient() {
       notify(next ? "Automation resumed." : "Automation paused.", "blue");
       await loadSnapshot();
     } finally {
-      setToggling(false);
+      setBusyAction(null);
+    }
+  }
+
+  async function commitRandomNow() {
+    setBusyAction("random");
+    try {
+      const res = await fetch("/api/repos/random-commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ count: 1, dryRun: false }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        results?: CommitRunResult[];
+        error?: string;
+      };
+      const first = json.results?.[0];
+      if (json.ok && first?.committed) {
+        notify(`Pushed commit to ${first.repoFullName} (${first.commitSha?.slice(0, 7)})!`, "green");
+      } else {
+        notify(first?.commitError ?? json.error ?? "Connect GitHub in Settings first.", "red");
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -174,11 +201,12 @@ export function DashboardClient() {
   }
 
   const m = snapshot.metrics;
+  const plan = snapshot.settings.dailyPlan;
+  const githubConnected = Boolean(snapshot.settings.githubUsername);
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
-      {/* Quiet graphite sidebar on strict 4px grid */}
-      <aside className="w-full shrink-0 border-b border-white/[0.08] bg-[#0e0e11] lg:w-60 lg:border-r lg:border-b-0">
+      <aside className="w-full shrink-0 border-b border-white/[0.08] bg-[#0e0e11] lg:w-56 lg:border-r lg:border-b-0">
         <div className="flex h-14 items-center gap-2.5 px-4 lg:border-b lg:border-white/[0.08]">
           <div className="flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.08] bg-[#141418]">
             <BrandMark />
@@ -212,53 +240,63 @@ export function DashboardClient() {
 
         <div className="hidden space-y-2 border-t border-white/[0.08] p-4 text-[11px] text-zinc-400 lg:block">
           <div className="flex items-center justify-between">
-            <span>Groq Keys</span>
+            <span>GitHub</span>
+            <span className="truncate font-mono text-zinc-200">
+              {snapshot.settings.githubUsername ? `@${snapshot.settings.githubUsername}` : "—"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Today Plan</span>
+            <span className="font-mono text-emerald-400 tabular-nums">
+              {m.commitsToday}/{m.plannedToday}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>AI Keys</span>
             <span className="font-mono text-zinc-200 tabular-nums">
               {m.healthyKeys}/{m.totalKeys}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span>Models</span>
-            <span className="font-mono text-zinc-200 tabular-nums">
-              {m.healthyModels}/{m.totalModels}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span>Last Cron</span>
-            <span className="font-mono text-zinc-300 tabular-nums">
-              {formatRelativeTime(snapshot.settings.lastCronRunAt)}
-            </span>
-          </div>
           <div className="pt-2">
             <StatusBadge
-              tone={snapshot.storageBackend === "upstash-redis" ? "green" : "slate"}
+              tone={snapshot.storageBackend === "upstash-redis" ? "green" : "amber"}
               dot
             >
-              {snapshot.storageBackend === "upstash-redis" ? "Upstash Redis" : "Local Store"}
+              {snapshot.storageBackend === "upstash-redis" ? "Cloud Redis" : "Temp Memory"}
             </StatusBadge>
           </div>
         </div>
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto max-w-6xl space-y-6">
-          <header className="flex flex-wrap items-center justify-between gap-4">
+          <header className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-lg font-medium tracking-tight text-zinc-100">
                 {NAV_ITEMS.find((n) => n.id === tab)?.label}
               </h1>
               <p className="mt-0.5 text-xs text-zinc-400">
-                {tab === "chat"
-                  ? "Give commands, check status at zero tokens, or propose & confirm README commits."
-                  : "High-signal GitHub README automation with bounded multi-key Groq failover."}
+                {plan
+                  ? `Today's natural target: ${plan.targetCommits} commit${plan.targetCommits === 1 ? "" : "s"} (${snapshot.settings.minCommitsPerDay}–${snapshot.settings.maxCommitsPerDay}/day randomized across repos).`
+                  : "Smart GitHub README automation with natural randomized pacing."}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {githubConnected && tab === "overview" && (
+                <button
+                  type="button"
+                  onClick={() => void commitRandomNow()}
+                  disabled={busyAction === "random"}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+                >
+                  <Shuffle className="h-3.5 w-3.5 stroke-[1.5]" />
+                  {busyAction === "random" ? "Committing..." : "Commit Random Now"}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={toggleAutomation}
-                disabled={toggling}
+                onClick={() => void toggleAutomation()}
+                disabled={busyAction === "toggle"}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition ${
                   snapshot.settings.automationEnabled
                     ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15"
@@ -278,9 +316,9 @@ export function DashboardClient() {
               <button
                 type="button"
                 onClick={() => void loadSnapshot()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#18181d] px-3 text-xs text-zinc-200 hover:bg-[#222229]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#18181d] px-2.5 text-xs text-zinc-300 hover:bg-[#222229]"
               >
-                <RefreshCw className="h-3.5 w-3.5 stroke-[1.5]" /> Refresh
+                <RefreshCw className="h-3.5 w-3.5 stroke-[1.5]" />
               </button>
             </div>
           </header>
@@ -309,41 +347,45 @@ export function DashboardClient() {
             <div className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <MetricCard
-                  label="Live Commits"
-                  value={m.totalCommits}
-                  sublabel={`${m.commitsToday}/${snapshot.settings.maxCommitsPerDay} today · ${m.totalDryRuns} previews`}
+                  label="Commits Today"
+                  value={`${m.commitsToday}/${m.plannedToday}`}
+                  sublabel={`Random range ${snapshot.settings.minCommitsPerDay}–${snapshot.settings.maxCommitsPerDay}/day`}
                   icon={<GitCommitHorizontal className="h-4 w-4 stroke-[1.5]" />}
+                />
+                <MetricCard
+                  label="Connected Repos"
+                  value={snapshot.repos.length}
+                  sublabel={`${snapshot.repos.filter((r) => r.enabled).length} active in rotation`}
+                  icon={<FolderGit2 className="h-4 w-4 stroke-[1.5]" />}
                 />
                 <MetricCard
                   label="Groq Key Pool"
                   value={`${m.healthyKeys}/${m.totalKeys}`}
-                  sublabel={`${m.rateLimitRecoveries} auto-rotation recovery(s)`}
+                  sublabel={`${m.healthyModels} active model(s)`}
                   icon={<Zap className="h-4 w-4 stroke-[1.5]" />}
                 />
                 <MetricCard
-                  label="Model Chain"
-                  value={`${m.healthyModels}/${m.totalModels}`}
-                  sublabel="Priority fallback order"
-                  icon={<Cpu className="h-4 w-4 stroke-[1.5]" />}
-                />
-                <MetricCard
-                  label="Avg AI Latency"
-                  value={m.avgLatencyMs > 0 ? `${m.avgLatencyMs}ms` : "—"}
-                  sublabel={`${m.totalTokens.toLocaleString()} tokens total`}
+                  label="Total Commits"
+                  value={m.totalCommits}
+                  sublabel={`${m.totalTokens.toLocaleString()} tokens used`}
                   icon={<Activity className="h-4 w-4 stroke-[1.5]" />}
                 />
               </div>
 
               <Panel
                 title="Contribution Activity"
-                subtitle="Tracked commits pushed by GreenPulse AI over the last 26 weeks."
+                subtitle={
+                  plan?.plannedHours?.length
+                    ? `Today's randomized slots: ${plan.plannedHours.map((h) => `${String(h).padStart(2, "0")}:00`).join(", ")} (${snapshot.settings.timezone})`
+                    : "Tracked commits pushed by GreenPulse AI (last 26 weeks)."
+                }
                 action={
                   <button
                     type="button"
-                    onClick={() => setTab("chat")}
+                    onClick={() => setTab(githubConnected ? "chat" : "settings")}
                     className="h-8 rounded-md bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 hover:bg-white"
                   >
-                    Open Command Chat
+                    {githubConnected ? "Open AI Chat" : "Connect GitHub"}
                   </button>
                 }
               >
@@ -353,36 +395,28 @@ export function DashboardClient() {
               <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
                 <Panel
                   className="xl:col-span-3"
-                  title="14-Day Runs & Previews"
-                  subtitle="Daily count of live commits vs. dry-run previews."
+                  title="14-Day Activity"
+                  subtitle="Daily live commits vs. previews."
                 >
                   <ActivityChart series={snapshot.dailySeries} />
                 </Panel>
 
                 <Panel
                   className="xl:col-span-2"
-                  title="Recent Events"
-                  subtitle="Latest router tests, chats, previews, and commits."
+                  title="Recent Commits & Events"
                   action={
                     <button
                       type="button"
                       onClick={() => setTab("activity")}
-                      className="text-xs text-zinc-300 hover:text-white"
+                      className="text-xs text-zinc-400 hover:text-white"
                     >
                       View all
                     </button>
                   }
                 >
                   {snapshot.activities.length === 0 ? (
-                    <div className="space-y-3 py-6 text-center text-xs text-zinc-500">
-                      <p>No runs recorded yet.</p>
-                      <button
-                        type="button"
-                        onClick={() => setTab("router")}
-                        className="h-8 rounded-md border border-white/15 bg-[#18181d] px-3 text-xs font-medium text-zinc-200 hover:bg-[#222229]"
-                      >
-                        Test AI Router
-                      </button>
+                    <div className="py-8 text-center text-xs text-zinc-500">
+                      No commits yet. Connect GitHub in Settings, then click Commit Random Now.
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -410,6 +444,16 @@ export function DashboardClient() {
                             </span>
                           </div>
                           <p className="mt-1 line-clamp-2 text-xs text-zinc-300">{a.summary}</p>
+                          {a.commitUrl && (
+                            <a
+                              href={a.commitUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
+                            >
+                              {a.commitSha?.slice(0, 7)} <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -420,18 +464,13 @@ export function DashboardClient() {
           )}
 
           {tab === "chat" && (
-            <ChatView
-              models={snapshot.models}
-              githubConnected={Boolean(snapshot.settings.githubUsername)}
-              onRefresh={loadSnapshot}
-              notify={notify}
-            />
+            <ChatView snapshot={snapshot} onRefresh={loadSnapshot} notify={notify} />
           )}
 
           {tab === "repos" && (
             <ReposView
               repos={snapshot.repos}
-              githubConnected={Boolean(snapshot.settings.githubUsername)}
+              githubConnected={githubConnected}
               onRefresh={loadSnapshot}
               notify={notify}
             />

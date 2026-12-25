@@ -131,9 +131,18 @@ export interface ActivityLogEntry {
   attempts: AttemptTrace[];
 }
 
+export interface DailyCommitPlan {
+  date: string;
+  targetCommits: number;
+  plannedHours: number[];
+  completedHours: number[];
+  commitsDone: number;
+}
+
 export interface AppSettings {
   automationEnabled: boolean;
   rotationStrategy: "round-robin-least-recent" | "priority-first";
+  minCommitsPerDay: number;
   maxCommitsPerDay: number;
   skipCi: boolean;
   authorName: string;
@@ -152,6 +161,7 @@ export interface AppSettings {
   lastModelSyncAt: string | null;
   nextKeyCursor: number;
   nextRepoCursor: number;
+  dailyPlan: DailyCommitPlan | null;
 }
 
 export interface RuntimeKeyState {
@@ -196,6 +206,7 @@ export interface PublicDashboardSnapshot {
   metrics: {
     totalCommits: number;
     commitsToday: number;
+    plannedToday: number;
     totalDryRuns: number;
     healthyKeys: number;
     totalKeys: number;
@@ -243,12 +254,36 @@ export interface ChatHistoryMessage {
 }
 
 export interface ChatProposedAction {
-  type: "commit" | "dry-run";
+  type: "commit" | "dry-run" | "random-commit";
   repoId: string;
   repoFullName: string;
   branch: string;
   mode: UpdateMode;
   customNote: string;
+}
+
+export interface ChatContextSnapshot {
+  githubUsername?: string | null;
+  automationEnabled?: boolean;
+  commitsToday?: number;
+  plannedToday?: number;
+  repos?: Array<{
+    id: string;
+    fullName: string;
+    defaultBranch: string;
+    mode: UpdateMode;
+    enabled: boolean;
+    language: string;
+    totalCommits: number;
+    lastUpdatedAt: string | null;
+  }>;
+  recentActivities?: Array<{
+    type: string;
+    status: string;
+    summary: string;
+    timestamp: string;
+    repoFullName: string | null;
+  }>;
 }
 
 export interface ChatResponsePayload {

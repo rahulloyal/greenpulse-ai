@@ -4,7 +4,7 @@ import {
   trimChatMemory,
   tryLocalZeroTokenCommand,
 } from "../chat-engine";
-import { createDefaultState, saveState } from "../store";
+import { ensureDailyCommitPlan, pickRandomEligibleRepos, createDefaultState, saveState } from "../store";
 
 describe("Token-optimized AI Command Chat", () => {
   beforeEach(async () => {
@@ -87,17 +87,89 @@ describe("Token-optimized AI Command Chat", () => {
     });
     const out = extractActionProposal(
       'Ready to push a tip. [[ACTION:{"type":"commit","repo":"demo-app","mode":"til-insight","note":"Keep PRs small"}]]',
-      state,
+      state.repos,
     );
     expect(out.cleanReply).toBe("Ready to push a tip.");
     expect(out.proposedAction?.repoId).toBe("repo-1");
     expect(out.proposedAction?.mode).toBe("til-insight");
     expect(out.proposedAction?.customNote).toBe("Keep PRs small");
 
+    const rand = extractActionProposal(
+      'Sure! [[ACTION:{"type":"random-commit"}]]',
+      state.repos,
+    );
+    expect(rand.proposedAction?.type).toBe("random-commit");
+
     const unknownRepo = extractActionProposal(
       'Test [[ACTION:{"type":"commit","repo":"unknown/repo"}]]',
-      state,
+      state.repos,
     );
     expect(unknownRepo.proposedAction).toBeNull();
+  });
+
+  it("generates randomized daily commit plans within min..max and working hours", () => {
+    const s = createDefaultState();
+    s.settings.minCommitsPerDay = 1;
+    s.settings.maxCommitsPerDay = 3;
+    s.settings.workingHourStart = 9;
+    s.settings.workingHourEnd = 22;
+    const plan = ensureDailyCommitPlan(s, "2026-12-25");
+    expect(plan.targetCommits).toBeGreaterThanOrEqual(1);
+    expect(plan.targetCommits).toBeLessThanOrEqual(3);
+    expect(plan.plannedHours).toHaveLength(plan.targetCommits);
+    for (const h of plan.plannedHours) {
+      expect(h).toBeGreaterThanOrEqual(9);
+      expect(h).toBeLessThanOrEqual(22);
+    }
+
+    s.repos.push(
+      {
+        id: "r1",
+        owner: "u",
+        repo: "a",
+        fullName: "u/a",
+        defaultBranch: "main",
+        readmePath: "README.md",
+        mode: "health-digest",
+        enabled: true,
+        isPrivate: false,
+        isFork: false,
+        demoUrl: "",
+        customFocus: "",
+        description: "",
+        language: "TS",
+        lastUpdatedAt: null,
+        lastCommitSha: null,
+        lastCommitUrl: null,
+        lastDemoStatus: null,
+        lastDemoLatencyMs: null,
+        totalCommits: 0,
+      },
+      {
+        id: "r2",
+        owner: "u",
+        repo: "b",
+        fullName: "u/b",
+        defaultBranch: "main",
+        readmePath: "README.md",
+        mode: "til-insight",
+        enabled: true,
+        isPrivate: false,
+        isFork: false,
+        demoUrl: "",
+        customFocus: "",
+        description: "",
+        language: "JS",
+        lastUpdatedAt: null,
+        lastCommitSha: null,
+        lastCommitUrl: null,
+        lastDemoStatus: null,
+        lastDemoLatencyMs: null,
+        totalCommits: 0,
+      },
+    );
+    const picks = pickRandomEligibleRepos(s, 2);
+    expect(picks).toHaveLength(2);
+    expect(new Set(picks.map((r) => r.id)).size).toBe(2);
   });
 });

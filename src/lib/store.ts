@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   ActivityLogEntry,
+  DailyCommitPlan,
   GroqKeyStats,
   GroqModelConfig,
   ManagedRepo,
@@ -109,7 +110,8 @@ export function createDefaultState(): PersistedState {
     settings: {
       automationEnabled: true,
       rotationStrategy: "round-robin-least-recent",
-      maxCommitsPerDay: 1,
+      minCommitsPerDay: 1,
+      maxCommitsPerDay: 3,
       skipCi: true,
       authorName: "",
       authorEmail: "",
@@ -127,6 +129,7 @@ export function createDefaultState(): PersistedState {
       lastModelSyncAt: null,
       nextKeyCursor: 0,
       nextRepoCursor: 0,
+      dailyPlan: null,
     },
     customGroqKeys: [],
     keyStates: {},
@@ -470,7 +473,7 @@ export async function getPublicDashboardSnapshot(): Promise<PublicDashboardSnaps
   const keys = getPublicGroqKeys(state);
   const now = Date.now();
   const todayIso = toIsoDate(new Date());
-
+  const plan = ensureDailyCommitPlan(state, todayIso);
   const models = [...state.models]
     .sort((a, b) => a.priority - b.priority)
     .map((m) => ({
@@ -497,6 +500,7 @@ export async function getPublicDashboardSnapshot(): Promise<PublicDashboardSnaps
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { encryptedGithubToken: _omit, ...publicSettings } = state.settings;
+  publicSettings.dailyPlan = plan;
 
   return {
     storageBackend: storage.backend,
@@ -512,6 +516,7 @@ export async function getPublicDashboardSnapshot(): Promise<PublicDashboardSnaps
     metrics: {
       totalCommits,
       commitsToday,
+      plannedToday: plan.targetCommits,
       totalDryRuns,
       healthyKeys,
       totalKeys: keys.length,
@@ -526,17 +531,53 @@ export async function getPublicDashboardSnapshot(): Promise<PublicDashboardSnaps
   };
 }
 
-export function selectNextRepo(state: PersistedState): ManagedRepo | null {
-  const enabled = state.repos.filter((r) => r.enabled && !r.isFork);
-  if (enabled.length === 0) return null;
-  if (state.settings.rotationStrategy === "round-robin-least-recent") {
-    const sorted = [...enabled].sort((a, b) => {
-      const timeA = a.lastUpdatedAt ? new Date(a.lastUpdatedAt).getTime() : 0;
-      const timeB = b.lastUpdatedAt ? new Date(b.lastUpdatedAt).getTime() : 0;
-      return timeA - timeB;
-    });
-    return sorted[0] ?? null;
+export function ensureDailyCommitPlan(state: PersistedState, todayIso?: string): DailyCommitPlan {
+  const date = todayIso ?? toIsoDate(new Date());
+  if (state.settings.dailyPlan && state.settings.dailyPlan.date === date) {
+    return state.settings.dailyPlan;
   }
-  const idx = state.settings.nextRepoCursor % enabled.length;
-  return enabled[idx] ?? enabled[0] ?? null;
+  const min = Math.max(1, Math.min(state.settings.minCommitsPerDay ?? 1, 10));
+  const max = Math.max(min, Math.min(state.settings.maxCommitsPerDay ?? 3, 10));
+  const targetCommits = min + Math.floor(Math.random() * (max - min + 1));
+
+  const startHour = Math.max(0, Math.min(state.settings.workingHourStart ?? 9, 22));
+  const endHour = Math.max(startHour + 1, Math.min(state.settings.workingHourEnd ?? 22, 23));
+  const pool: number[] = [];
+  for (let h = startHour; h <= endHour; h++) pool.push(h);
+  // Shuffle hours using Fisher-Yates for natural human-like distribution
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j]!, pool[i]!];
+  }
+  const plannedHours = pool.slice(0, Math.min(targetCommits, pool.length)).sort((a, b) => a - b);
+
+  const plan: DailyCommitPlan = {
+    date,
+    targetCommits,
+    plannedHours,
+    completedHours: [],
+    commitsDone: 0,
+  };
+  state.settings.dailyPlan = plan;
+  return plan;
+}
+
+export function pickRandomEligibleRepos(state: PersistedState, count: number): ManagedRepo[] {
+  const enabled = state.repos.filter((r) => r.enabled && !r.isFork);
+  if (enabled.length === 0) return [];
+  // Shuffle copy so consecutive runs pick different repos naturally
+  const shuffled = [...enabled];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+  }
+  // Prefer repos that haven't been updated today if enough exist
+  const todayIso = toIsoDate(new Date());
+  const untouchedToday = shuffled.filter((r) => !r.lastUpdatedAt || r.lastUpdatedAt.slice(0, 10) !== todayIso);
+  const ordered = untouchedToday.length >= count ? untouchedToday : [...untouchedToday, ...shuffled.filter((r) => r.lastUpdatedAt?.slice(0, 10) === todayIso)];
+  return ordered.slice(0, Math.min(count, ordered.length));
+}
+
+export function selectNextRepo(state: PersistedState): ManagedRepo | null {
+  return pickRandomEligibleRepos(state, 1)[0] ?? null;
 }

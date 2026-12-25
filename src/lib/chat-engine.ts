@@ -1,4 +1,5 @@
 import {
+  ChatContextSnapshot,
   ChatHistoryMessage,
   ChatProposedAction,
   ChatResponsePayload,
@@ -29,83 +30,178 @@ export function trimChatMemory(history: ChatHistoryMessage[]): ChatHistoryMessag
     .filter((m) => m.content.length > 0);
 }
 
+interface MergedContext {
+  githubUsername: string | null;
+  automationEnabled: boolean;
+  commitsToday: number;
+  plannedToday: number;
+  minCommitsPerDay: number;
+  maxCommitsPerDay: number;
+  repos: Array<{
+    id: string;
+    fullName: string;
+    defaultBranch: string;
+    mode: UpdateMode;
+    enabled: boolean;
+    language: string;
+    totalCommits: number;
+    lastUpdatedAt: string | null;
+  }>;
+  recentActivities: Array<{
+    type: string;
+    status: string;
+    summary: string;
+    timestamp: string;
+    repoFullName: string | null;
+  }>;
+}
+
+function mergeContext(state: PersistedState, clientCtx?: ChatContextSnapshot): MergedContext {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const serverCommitsToday = state.activities.filter(
+    (a) => a.type === "commit" && a.status === "success" && a.timestamp.slice(0, 10) === todayIso,
+  ).length;
+
+  const repos =
+    state.repos.length > 0
+      ? state.repos.map((r) => ({
+          id: r.id,
+          fullName: r.fullName,
+          defaultBranch: r.defaultBranch,
+          mode: r.mode,
+          enabled: r.enabled,
+          language: r.language,
+          totalCommits: r.totalCommits,
+          lastUpdatedAt: r.lastUpdatedAt,
+        }))
+      : (clientCtx?.repos ?? []);
+
+  const recentActivities =
+    state.activities.length > 0
+      ? state.activities.slice(0, 8).map((a) => ({
+          type: a.type,
+          status: a.status,
+          summary: a.summary,
+          timestamp: a.timestamp,
+          repoFullName: a.repoFullName,
+        }))
+      : (clientCtx?.recentActivities ?? []);
+
+  return {
+    githubUsername: state.settings.githubUsername ?? clientCtx?.githubUsername ?? null,
+    automationEnabled:
+      state.repos.length > 0
+        ? state.settings.automationEnabled
+        : (clientCtx?.automationEnabled ?? state.settings.automationEnabled),
+    commitsToday: Math.max(serverCommitsToday, clientCtx?.commitsToday ?? 0),
+    plannedToday:
+      state.settings.dailyPlan?.targetCommits ??
+      clientCtx?.plannedToday ??
+      state.settings.maxCommitsPerDay,
+    minCommitsPerDay: state.settings.minCommitsPerDay,
+    maxCommitsPerDay: state.settings.maxCommitsPerDay,
+    repos,
+    recentActivities,
+  };
+}
+
 export async function tryLocalZeroTokenCommand(
   message: string,
   state: PersistedState,
+  clientCtx?: ChatContextSnapshot,
 ): Promise<ChatResponsePayload | null> {
   const clean = message.trim().toLowerCase();
+  const ctx = mergeContext(state, clientCtx);
   const keys = getPublicGroqKeys(state);
   const healthyKeys = keys.filter((k) => k.enabled && k.status === "healthy").length;
   const activeModels = state.models.filter((m) => m.enabled && m.available);
 
-  const mkLocal = (reply: string): ChatResponsePayload => ({
+  const mkLocal = (reply: string, proposedAction: ChatProposedAction | null = null): ChatResponsePayload => ({
     ok: true,
     reply,
     zeroTokenLocal: true,
-    modelUsed: "local-router (0 tokens)",
+    modelUsed: "local (0 tokens)",
     keyMasked: "none",
     tokensTotal: 0,
     latencyMs: 1,
     fallbackUsed: false,
-    proposedAction: null,
+    proposedAction,
     attempts: [],
   });
 
   if (/^(help|commands|\?)$/.test(clean)) {
     return mkLocal(
       [
-        "Zero-token commands:",
-        "- `status` — key pool, models, GitHub link & daily count",
-        "- `repos` — list connected repositories",
-        "- `history` — show last 5 activities",
-        "- `pause` / `resume` — toggle daily automation",
-        "- `sync models` — refresh live Groq model list",
+        "Instant commands (0 AI tokens):",
+        "• status — keys, models, GitHub & today's plan",
+        "• repos — list all connected repositories",
+        "• history / activity — last 6 commits & events",
+        "• pause / resume — toggle automatic commits",
+        "• sync models — refresh active Groq models",
+        "• commit random — propose a random commit now",
         "",
-        "Or ask naturally, e.g.: \"Commit a health note to my-app\".",
+        "Or ask anything naturally — e.g. \"Push a clean TypeScript tip to my-app\".",
       ].join("\n"),
     );
   }
 
-  if (/^(status|health|keys|models)$/.test(clean)) {
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const commitsToday = state.activities.filter(
-      (a) => a.type === "commit" && a.status === "success" && a.timestamp.slice(0, 10) === todayIso,
-    ).length;
+  if (/^(status|health|keys|models|plan|schedule)$/.test(clean)) {
+    const hours = state.settings.dailyPlan?.plannedHours?.map((h) => `${String(h).padStart(2, "0")}:00`).join(", ");
     return mkLocal(
       [
-        `Automation: ${state.settings.automationEnabled ? "Active" : "Paused"} (${commitsToday}/${state.settings.maxCommitsPerDay} commits today)`,
-        `GitHub: ${state.settings.githubUsername ? `@${state.settings.githubUsername}` : "Not connected"}`,
-        `Groq keys: ${healthyKeys}/${keys.length} healthy`,
-        `Models: ${activeModels.map((m) => m.id).join(", ") || "none"}`,
+        `Automation: ${ctx.automationEnabled ? "Active" : "Paused"}`,
+        `Today: ${ctx.commitsToday} / ${ctx.plannedToday} random commits (range ${ctx.minCommitsPerDay}–${ctx.maxCommitsPerDay}/day)`,
+        ...(hours ? [`Random slots: ${hours}`] : []),
+        `GitHub: ${ctx.githubUsername ? `@${ctx.githubUsername}` : "Not connected"} · ${ctx.repos.length} repo(s)`,
+        `Groq AI: ${healthyKeys}/${keys.length} healthy keys · ${activeModels.length} active model(s)`,
       ].join("\n"),
     );
   }
 
-  if (/^(repos|list repos|show repos)$/.test(clean)) {
-    if (state.repos.length === 0) {
-      return mkLocal("No repositories added yet. Go to Repositories to import from GitHub or add one manually.");
+  if (/^(repos|list repos|show repos|my repos)$/.test(clean)) {
+    if (ctx.repos.length === 0) {
+      return mkLocal("No repositories connected yet. Open Settings → connect GitHub token, or click Sync All Repos in the Repos tab.");
     }
-    const lines = state.repos.slice(0, 12).map(
-      (r) => `- ${r.fullName} (${r.defaultBranch}, ${r.mode}, ${r.enabled ? "active" : "paused"})`,
+    const lines = ctx.repos.slice(0, 15).map(
+      (r) => `• ${r.fullName} — ${r.mode} · ${r.enabled ? "active" : "paused"} (${r.totalCommits} commits)`,
     );
-    return mkLocal(`Connected repos (${state.repos.length}):\n${lines.join("\n")}`);
+    return mkLocal(`Connected repos (${ctx.repos.length}):\n${lines.join("\n")}`);
   }
 
-  if (/^(history|recent|logs)$/.test(clean)) {
-    if (state.activities.length === 0) {
-      return mkLocal("No activity logged yet.");
+  if (/^(history|recent|logs|activity|commits)$/.test(clean)) {
+    if (ctx.recentActivities.length === 0) {
+      return mkLocal("No activity logged yet. Click 'Commit Random Now' on Overview or ask me to push one.");
     }
-    const lines = state.activities.slice(0, 5).map(
-      (a) => `- [${a.type}] ${a.summary} (${a.tokensTotal} tok)`,
+    const lines = ctx.recentActivities.slice(0, 6).map(
+      (a) => `• [${a.type}] ${a.summary}`,
     );
     return mkLocal(`Recent activity:\n${lines.join("\n")}`);
+  }
+
+  if (/^(commit random|random commit|push random)$/.test(clean)) {
+    const enabled = ctx.repos.filter((r) => r.enabled);
+    if (enabled.length === 0) {
+      return mkLocal("No enabled repos available yet. Connect GitHub in Settings and sync your repos first.");
+    }
+    const chosen = enabled[Math.floor(Math.random() * enabled.length)]!;
+    return mkLocal(
+      `Ready to push a random README update to ${chosen.fullName}. Click Preview or Confirm & Push below.`,
+      {
+        type: "random-commit",
+        repoId: chosen.id,
+        repoFullName: chosen.fullName,
+        branch: chosen.defaultBranch,
+        mode: chosen.mode,
+        customNote: "",
+      },
+    );
   }
 
   if (/^(pause|pause automation|stop automation)$/.test(clean)) {
     await updateState((s) => {
       s.settings.automationEnabled = false;
     });
-    return mkLocal("Automation paused. Type `resume` anytime to re-enable.");
+    return mkLocal("Automation paused. Type `resume` anytime to turn it back on.");
   }
 
   if (/^(resume|resume automation|start automation)$/.test(clean)) {
@@ -120,7 +216,7 @@ export async function tryLocalZeroTokenCommand(
     return mkLocal(
       sync.ok
         ? `Synced ${sync.discovered.length} active Groq chat models.`
-        : `Sync failed: ${sync.error ?? "Unknown error"}`,
+        : `Model sync failed: ${sync.error ?? "Unknown error"}`,
     );
   }
 
@@ -129,7 +225,7 @@ export async function tryLocalZeroTokenCommand(
 
 export function extractActionProposal(
   rawText: string,
-  state: PersistedState,
+  repos: Array<{ id: string; fullName: string; defaultBranch: string; mode: UpdateMode }>,
 ): { cleanReply: string; proposedAction: ChatProposedAction | null } {
   const match = rawText.match(/\[\[ACTION:(\{[\s\S]*?\})\]\]/);
   if (!match || !match[1]) {
@@ -143,14 +239,30 @@ export function extractActionProposal(
       mode?: string;
       note?: string;
     };
+    if (parsed.type === "random-commit") {
+      const first = repos[0];
+      if (!first) return { cleanReply, proposedAction: null };
+      const chosen = repos[Math.floor(Math.random() * repos.length)] ?? first;
+      return {
+        cleanReply: cleanReply || `Ready to push a random update to ${chosen.fullName}.`,
+        proposedAction: {
+          type: "random-commit",
+          repoId: chosen.id,
+          repoFullName: chosen.fullName,
+          branch: chosen.defaultBranch,
+          mode: chosen.mode,
+          customNote: (parsed.note ?? "").trim().slice(0, 220),
+        },
+      };
+    }
     if (parsed.type !== "commit" && parsed.type !== "dry-run") {
       return { cleanReply, proposedAction: null };
     }
     const targetName = (parsed.repo ?? "").toLowerCase().trim();
-    const matchedRepo = state.repos.find(
+    const matchedRepo = repos.find(
       (r) =>
         r.fullName.toLowerCase() === targetName ||
-        r.repo.toLowerCase() === targetName,
+        r.fullName.split("/")[1]?.toLowerCase() === targetName,
     );
     if (!matchedRepo) {
       return { cleanReply, proposedAction: null };
@@ -179,36 +291,47 @@ export async function runCommandChat(params: {
   message: string;
   history: ChatHistoryMessage[];
   modelId?: string;
+  context?: ChatContextSnapshot;
 }): Promise<ChatResponsePayload> {
   const state = await loadState();
-  const local = await tryLocalZeroTokenCommand(params.message, state);
+  const local = await tryLocalZeroTokenCommand(params.message, state, params.context);
   if (local) return local;
 
+  const ctx = mergeContext(state, params.context);
   const trimmedHistory = trimChatMemory(params.history);
-  const compactRepos = state.repos.length
-    ? state.repos
-        .slice(0, 10)
-        .map((r) => `${r.fullName} (${r.defaultBranch}, ${r.mode})`)
+
+  const compactRepos = ctx.repos.length
+    ? ctx.repos
+        .slice(0, 12)
+        .map((r) => `${r.fullName}(${r.defaultBranch},${r.mode},${r.totalCommits}c)`)
         .join("; ")
     : "none";
 
+  const compactRecent = ctx.recentActivities.length
+    ? ctx.recentActivities
+        .slice(0, 5)
+        .map((a) => `${a.type}:${a.summary.slice(0, 60)}`)
+        .join(" | ")
+    : "none";
+
   const systemPrompt = [
-    "You are GreenPulse AI, a terse, token-efficient GitHub README assistant.",
-    `User GitHub: ${state.settings.githubUsername ? `@${state.settings.githubUsername}` : "not connected"}.`,
+    "You are GreenPulse AI, a smart, concise GitHub README assistant.",
+    `User: ${ctx.githubUsername ? `@${ctx.githubUsername}` : "not connected"}.`,
+    `Automation: ${ctx.automationEnabled ? "active" : "paused"}, today ${ctx.commitsToday}/${ctx.plannedToday} commits (random range ${ctx.minCommitsPerDay}-${ctx.maxCommitsPerDay}/day).`,
     `Repos: ${compactRepos}.`,
-    "Modes: health-digest, til-insight, changelog-brief, roadmap-note, profile-sync.",
+    `Recent activity: ${compactRecent}.`,
     "Rules:",
-    "- Answer in 1-3 short lines. No fluff, no emojis.",
-    "- If the user asks to commit/push/update a README but repo or note is unclear, ask which repo and what short note/mode to push.",
-    "- If repo AND update intent are clear (and repo exists in Repos list), end your reply with:",
-    '  [[ACTION:{"type":"commit","repo":"owner/name","mode":"health-digest","note":"short note"}]]',
-    '  (use "dry-run" if they only asked to preview).',
+    "- Reply naturally, directly, and concisely (max 4 short lines). Match English or Hinglish to the user.",
+    "- If asked about status, commits, repos, or history, answer accurately from the facts above.",
+    "- If asked to push/commit/update a repo randomly, append: [[ACTION:{\"type\":\"random-commit\"}]]",
+    "- If asked to commit/preview a specific repo from Repos, append: [[ACTION:{\"type\":\"commit\",\"repo\":\"owner/name\",\"mode\":\"health-digest\",\"note\":\"short note\"}]] (use \"dry-run\" for preview).",
+    "- Never invent fake repos or fake commits.",
   ].join("\n");
 
   const memoryLines = trimmedHistory.map((m) => `${m.role === "user" ? "U" : "A"}: ${m.content}`);
   const userPrompt = [
     ...(memoryLines.length > 0 ? ["Recent chat:", ...memoryLines, ""] : []),
-    `U: ${params.message.trim().slice(0, 400)}`,
+    `U: ${params.message.trim().slice(0, 450)}`,
   ].join("\n");
 
   const preferredModelId =
@@ -218,12 +341,12 @@ export async function runCommandChat(params: {
     systemPrompt,
     userPrompt,
     preferredModelId,
-    maxTokens: 260,
-    temperature: 0.4,
-    fallbackText: "All Groq keys/models are temporarily cooling down. Try `status`, `repos`, or retry shortly.",
+    maxTokens: 320,
+    temperature: 0.45,
+    fallbackText: "All Groq keys/models are temporarily cooling down. Use `status`, `repos`, or `commit random` at 0 tokens.",
   });
 
-  const { cleanReply, proposedAction } = extractActionProposal(routerResult.text, state);
+  const { cleanReply, proposedAction } = extractActionProposal(routerResult.text, ctx.repos);
 
   await updateState((s) => {
     appendActivity(s, {
@@ -231,7 +354,7 @@ export async function runCommandChat(params: {
       status: routerResult.ok ? (routerResult.fallbackUsed ? "warning" : "info") : "error",
       repoFullName: proposedAction?.repoFullName ?? null,
       mode: proposedAction?.mode ?? null,
-      summary: `Chat turn via ${routerResult.modelUsed || "none"} (${routerResult.tokensTotal} tok${proposedAction ? `, proposed ${proposedAction.type}` : ""})`,
+      summary: `AI Chat via ${routerResult.modelUsed || "none"} (${routerResult.tokensTotal} tok${proposedAction ? `, proposed ${proposedAction.type}` : ""})`,
       commitSha: null,
       commitUrl: null,
       commitMessage: null,
