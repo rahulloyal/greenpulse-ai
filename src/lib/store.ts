@@ -196,24 +196,34 @@ function normalizeState(raw: Partial<PersistedState> | null): PersistedState {
 }
 
 async function readFromUpstash(cfg: { url: string; token: string }): Promise<PersistedState | null> {
-  const res = await fetch(`${cfg.url}/get/${encodeURIComponent(STORE_KEY)}`, {
-    headers: { Authorization: `Bearer ${cfg.token}` },
-    cache: "no-store",
-  });
-  if (!res.ok) return null;
-  const json = (await res.json()) as { result?: string | null };
-  if (!json.result) return null;
-  return normalizeState(JSON.parse(json.result) as Partial<PersistedState>);
-}
-
-async function writeToUpstash(cfg: { url: string; token: string }, state: PersistedState): Promise<void> {
-  const res = await fetch(`${cfg.url}/set/${encodeURIComponent(STORE_KEY)}`, {
+  const res = await fetch(cfg.url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(JSON.stringify(state)),
+    body: JSON.stringify(["GET", STORE_KEY]),
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as { result?: string | null };
+  if (!json.result) return null;
+  let parsed: unknown = JSON.parse(json.result);
+  // Defensively unwrap if an older double-encoded value exists
+  if (typeof parsed === "string") {
+    parsed = JSON.parse(parsed);
+  }
+  return normalizeState(parsed as Partial<PersistedState>);
+}
+
+async function writeToUpstash(cfg: { url: string; token: string }, state: PersistedState): Promise<void> {
+  const res = await fetch(cfg.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(["SET", STORE_KEY, JSON.stringify(state)]),
     cache: "no-store",
   });
   if (!res.ok) {
