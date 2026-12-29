@@ -34,7 +34,13 @@ GreenPulse AI is a self-hostable cloud dashboard built for **free Vercel deploym
   - Any user cloning or self-hosting can add, label, **verify live**, pause, or remove multiple Groq API keys directly inside **Settings** or **AI Router**.
   - Keys are encrypted server-side using **AES-256-GCM** and **never** returned in plaintext to the browser.
 - **Safe Marker-Block README Engine**
-  - Edits only between `<!-- GREENPULSE:START -->` and `<!-- GREENPULSE:END -->` — never overwrites your existing README.
+  - Edits only between `<!-- GREENPULSE:START -->
+### Project Pulse
+
+Engineering Note: Leverage TypeScript’s `as const` assertions for the Groq key map so the failover selector infers literal key types, enabling exhaustive switch checks and preventing accidental key mismatches at compile time. Pair this with Vercel’s `vercel.json` `rewrites` to keep the AI chat endpoint stateless and cache‑friendly.
+
+*2026-12-29*
+<!-- GREENPULSE:END -->` — never overwrites your existing README.
   - Fetches verified/noreply GitHub commit emails so commits properly count on your contribution graph.
   - Skips forks, pings optional live demo URLs (with SSRF protection), supports **Dry-Run Previews**, and appends `[skip ci]` to avoid unnecessary rebuilds.
 - **Vercel Hobby Ready**
