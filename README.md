@@ -37,9 +37,9 @@ GreenPulse AI is a self-hostable cloud dashboard built for **free Vercel deploym
   - Edits only between `<!-- GREENPULSE:START -->
 ### Project Pulse
 
-Engineering Note: Leverage TypeScript’s `as const` assertions for the Groq key map so the failover selector infers literal key types, enabling exhaustive switch checks and preventing accidental key mismatches at compile time. Pair this with Vercel’s `vercel.json` `rewrites` to keep the AI chat endpoint stateless and cache‑friendly.
+Open‑source AI command studio built with TypeScript. Offers token‑optimized chat, multi‑key Groq failover for resilience, and one‑click free Vercel deployment. Designed for maintainable, clear, and reliable code—strict typing, modular architecture, extensive linting, and CI checks. Try the live demo: https://greenpulse-ai-omega.vercel.app/. Contributions welcome; see `CONTRIBUTING.md` for guidelines.
 
-*2026-12-29*
+*Generated on 2027‑01‑01*
 <!-- GREENPULSE:END -->` — never overwrites your existing README.
   - Fetches verified/noreply GitHub commit emails so commits properly count on your contribution graph.
   - Skips forks, pings optional live demo URLs (with SSRF protection), supports **Dry-Run Previews**, and appends `[skip ci]` to avoid unnecessary rebuilds.
